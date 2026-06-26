@@ -1,0 +1,15 @@
+id,name_zh,name_en,region,yahoo_symbol,stooq_symbol,timezone,stale_after_days
+taiex,台灣加權指數,TAIEX,台灣,^TWII,,Asia/Taipei,10
+sp500,標普 500,S&P 500,美國,^GSPC,^spx,America/New_York,10
+nasdaq,那斯達克綜合指數,Nasdaq Composite,美國,^IXIC,^ndq,America/New_York,10
+dow,道瓊工業指數,Dow Jones Industrial Average,美國,^DJI,^dji,America/New_York,10
+nikkei225,日經 225,Nikkei 225,日本,^N225,^nkx,Asia/Tokyo,10
+kospi,韓國 KOSPI,KOSPI,韓國,^KS11,,Asia/Seoul,10
+hangseng,香港恆生指數,Hang Seng,香港,^HSI,^hsi,Asia/Hong_Kong,10
+shanghai,上證綜合指數,Shanghai Composite,中國,000001.SS,,Asia/Shanghai,10
+shenzhen,深圳成分指數,Shenzhen Component,中國,399001.SZ,,Asia/Shanghai,10
+dax,德國 DAX,DAX,歐洲,^GDAXI,^dax,Europe/Berlin,10
+ftse100,英國 FTSE 100,FTSE 100,歐洲,^FTSE,^ukx,Europe/London,10
+cac40,法國 CAC 40,CAC 40,歐洲,^FCHI,^cac,Europe/Paris,10
+nifty50,印度 Nifty 50,Nifty 50,印度,^NSEI,,Asia/Kolkata,10
+asx200,澳洲 ASX 200,S&P/ASX 200,澳洲,^AXJO,^aord,Australia/Sydney,10
