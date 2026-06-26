@@ -10,6 +10,8 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import os
+import shutil
 import time
 import urllib.error
 import urllib.parse
@@ -30,6 +32,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = PROJECT_ROOT / "config" / "markets.csv"
 MARKET_INDEX_DIR = PROJECT_ROOT / "data" / "history" / "market_indices"
 RAW_DIR = MARKET_INDEX_DIR / "raw"
+DATA_ROOT_ENV = "MARKET_MONITOR_DATA_ROOT"
 
 MARKET_CACHE_FIELDS = ["date", "open", "high", "low", "close", "source", "source_symbol", "updated_at"]
 STALE_AFTER_DAYS = 10
@@ -145,6 +148,13 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest().upper()
 
 
+def resolve_data_root(root: Path = PROJECT_ROOT) -> Path:
+    override = os.environ.get(DATA_ROOT_ENV)
+    if override and Path(root).resolve() == PROJECT_ROOT.resolve():
+        return Path(override)
+    return Path(root)
+
+
 def load_market_configs(config_path: Path = CONFIG_PATH) -> list[MarketConfig]:
     rows: list[MarketConfig] = []
     with config_path.open("r", encoding="utf-8-sig", newline="") as file:
@@ -169,7 +179,7 @@ def load_market_configs(config_path: Path = CONFIG_PATH) -> list[MarketConfig]:
 
 
 def cache_path_for_market(market_id: str, root: Path = PROJECT_ROOT) -> Path:
-    return root / "data" / "history" / "market_indices" / f"{market_id}_daily.csv"
+    return resolve_data_root(root) / "data" / "history" / "market_indices" / f"{market_id}_daily.csv"
 
 
 def row_to_dict(row: MarketHistoryRow) -> dict[str, str]:
@@ -224,6 +234,22 @@ def write_market_cache(market_id: str, rows: Iterable[MarketHistoryRow], root: P
         for row in sorted_rows:
             writer.writerow(row_to_dict(row))
     return path
+
+
+def seed_data_root(data_root: Path, source_root: Path = PROJECT_ROOT) -> list[Path]:
+    source_dir = source_root / "data" / "history" / "market_indices"
+    target_dir = Path(data_root) / "data" / "history" / "market_indices"
+    copied: list[Path] = []
+    if not source_dir.exists():
+        return copied
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for source_path in sorted(source_dir.glob("*_daily.csv")):
+        target_path = target_dir / source_path.name
+        if target_path.exists():
+            continue
+        shutil.copyfile(source_path, target_path)
+        copied.append(target_path)
+    return copied
 
 
 def merge_rows(existing_rows: Iterable[MarketHistoryRow], new_rows: Iterable[MarketHistoryRow]) -> list[MarketHistoryRow]:
@@ -536,7 +562,7 @@ def write_raw_payload(
     root: Path = PROJECT_ROOT,
 ) -> Path:
     safe_timestamp = timestamp.replace("-", "").replace(":", "").replace("+", "_")
-    raw_dir = root / "data" / "history" / "market_indices" / "raw" / result.provider
+    raw_dir = resolve_data_root(root) / "data" / "history" / "market_indices" / "raw" / result.provider
     raw_dir.mkdir(parents=True, exist_ok=True)
     path = raw_dir / f"{safe_timestamp}_{market.id}{result.raw_suffix}"
     path.write_text(result.raw_payload, encoding="utf-8", newline="\n")
@@ -614,7 +640,13 @@ def update_all_markets(
         "cache_change_count": cache_change_count,
         "results": results,
     }
-    manifest_path = root / "data" / "history" / "market_indices" / f"update_manifest_{manifest_stamp(timestamp)}.json"
+    manifest_path = (
+        resolve_data_root(root)
+        / "data"
+        / "history"
+        / "market_indices"
+        / f"update_manifest_{manifest_stamp(timestamp)}.json"
+    )
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
     manifest["manifest_path"] = str(manifest_path)

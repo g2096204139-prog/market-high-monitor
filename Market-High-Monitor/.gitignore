@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+
+server.log
+server.err.log
+verification/
+
+data/history/market_indices/raw/
+data/history/market_indices/update_manifest_*.json
+
+android-app/.gradle/
+android-app/build/
+android-app/app/build/
+android-app/local.properties

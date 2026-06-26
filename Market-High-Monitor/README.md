@@ -30,3 +30,13 @@ python -B scripts\market_monitor_web_gui.py --no-auto-update
 ## 資料來源
 
 全球指數使用第三方資料來源，預設 Yahoo Finance chart JSON，Stooq CSV 作為部分市場 fallback。第三方資料可能延遲或暫時不可用，GUI 會顯示來源、最新可用日期與狀態。
+
+## Android APK 分支
+
+`android-app/` 是 Android APK 實驗分支骨架，採 Chaquopy + Android WebView：
+
+- APK 內嵌 Python，手機自己啟動 `127.0.0.1` 本機 server。
+- WebView 只載入 localhost，不開放同 Wi-Fi 連線。
+- APK 內附 daily CSV 種子資料；第一次啟動會複製到 app internal storage，之後更新資料只寫 internal storage。
+- `android-app/app/src/main/python/` 是給 Chaquopy 打包的 Python/前端/種子資料快照；若修改根目錄的 `scripts/`、`assets/`、`config/` 或 daily CSV，需同步更新該快照。
+- 第一次 Android build 可能下載 Gradle / Android / Chaquopy 相依套件，執行前需再次確認。

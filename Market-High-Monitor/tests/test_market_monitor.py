@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
+import urllib.request
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
+from unittest import mock
 
 from scripts import market_monitor
+from scripts import market_monitor_web_gui
 
 
 class FailingProvider:
@@ -133,6 +137,79 @@ class MarketMonitorTests(unittest.TestCase):
             self.assertEqual(result["status"], "source_error")
             self.assertEqual(result["cache_rows"], 1)
             self.assertEqual(result["latest_date"], "2026-06-24")
+
+    def test_seed_data_root_copies_daily_csv_without_overwrite(self) -> None:
+        with tempfile.TemporaryDirectory() as source_tmp, tempfile.TemporaryDirectory() as data_tmp:
+            source_root = Path(source_tmp)
+            data_root = Path(data_tmp)
+            source_cache_dir = source_root / "data" / "history" / "market_indices"
+            target_cache_dir = data_root / "data" / "history" / "market_indices"
+            source_cache_dir.mkdir(parents=True)
+            target_cache_dir.mkdir(parents=True)
+            (source_cache_dir / "fixture_daily.csv").write_text("seed\n", encoding="utf-8")
+            (target_cache_dir / "existing_daily.csv").write_text("keep\n", encoding="utf-8")
+            (source_cache_dir / "existing_daily.csv").write_text("overwrite\n", encoding="utf-8")
+
+            copied = market_monitor.seed_data_root(data_root, source_root)
+
+            self.assertEqual([path.name for path in copied], ["fixture_daily.csv"])
+            self.assertEqual((target_cache_dir / "fixture_daily.csv").read_text(encoding="utf-8"), "seed\n")
+            self.assertEqual((target_cache_dir / "existing_daily.csv").read_text(encoding="utf-8"), "keep\n")
+
+    def test_embedded_server_uses_separate_data_root(self) -> None:
+        with tempfile.TemporaryDirectory() as project_tmp, tempfile.TemporaryDirectory() as data_tmp:
+            project_root = Path(project_tmp)
+            data_root = Path(data_tmp)
+            (project_root / "config").mkdir()
+            (project_root / "assets").mkdir()
+            (project_root / "config" / "markets.csv").write_text(
+                "id,name_zh,name_en,region,yahoo_symbol,stooq_symbol,timezone,stale_after_days\n"
+                "fixture,測試市場,Fixture,測試,FIX,FIX,Asia/Taipei,10\n",
+                encoding="utf-8",
+            )
+            (project_root / "assets" / "index.html").write_text("<!doctype html><title>Fixture</title>", encoding="utf-8")
+            market_monitor.write_market_cache("fixture", [row("2026-06-24", "100", "90")], data_root)
+
+            with mock.patch("scripts.market_monitor_web_gui.webbrowser.open") as open_browser:
+                handle = market_monitor_web_gui.start_embedded_server(
+                    host="127.0.0.1",
+                    port=0,
+                    auto_update=False,
+                    root=project_root,
+                    data_root=data_root,
+                    assets_dir=project_root / "assets",
+                )
+                try:
+                    with urllib.request.urlopen(handle.url + "api/markets", timeout=5) as response:
+                        payload = response.read().decode("utf-8")
+                finally:
+                    handle.stop()
+
+            self.assertIn("測試市場", payload)
+            parsed = json.loads(payload)
+            self.assertIn(str(data_root), parsed["markets"][0]["cache_path"])
+            open_browser.assert_not_called()
+
+    def test_android_server_reuses_running_handle(self) -> None:
+        with tempfile.TemporaryDirectory() as data_tmp:
+            with mock.patch("scripts.market_monitor_web_gui.start_embedded_server") as start_server:
+                handle = mock.Mock()
+                handle.url = "http://127.0.0.1:8791/"
+                handle.thread.is_alive.return_value = True
+                start_server.return_value = handle
+                market_monitor_web_gui._ANDROID_HANDLE = None
+                try:
+                    with mock.patch("scripts.market_monitor_web_gui.market_monitor.seed_data_root") as seed_data:
+                        seed_data.return_value = []
+                        first = market_monitor_web_gui.start_android_server(data_tmp, auto_update=False)
+                        second = market_monitor_web_gui.start_android_server(data_tmp, auto_update=False)
+                finally:
+                    market_monitor_web_gui._ANDROID_HANDLE = None
+
+            self.assertEqual(first, "http://127.0.0.1:8791/")
+            self.assertEqual(second, first)
+            self.assertEqual(start_server.call_count, 1)
+            self.assertEqual(seed_data.call_count, 1)
 
 
 if __name__ == "__main__":

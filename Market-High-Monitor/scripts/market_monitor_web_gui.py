@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import mimetypes
+import os
 import socket
 import sys
 import threading
@@ -27,6 +28,8 @@ HOST = "127.0.0.1"
 DEFAULT_PORT = 8791
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ASSETS_DIR = PROJECT_ROOT / "assets"
+ASSETS_ROOT_ENV = "MARKET_MONITOR_ASSETS_ROOT"
+_ANDROID_HANDLE: EmbeddedServerHandle | None = None
 
 
 def now_iso() -> str:
@@ -39,6 +42,8 @@ def encode_json(data: Any, status: int = 200) -> tuple[int, bytes, str]:
 
 
 def find_available_port(host: str, preferred_port: int) -> int:
+    if preferred_port == 0:
+        return 0
     for port in range(preferred_port, preferred_port + 50):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -48,6 +53,13 @@ def find_available_port(host: str, preferred_port: int) -> int:
                 continue
             return port
     raise RuntimeError(f"no available port from {preferred_port} to {preferred_port + 49}")
+
+
+def resolve_assets_dir(assets_dir: Path | None = None) -> Path:
+    if assets_dir is not None:
+        return Path(assets_dir)
+    override = os.environ.get(ASSETS_ROOT_ENV)
+    return Path(override) if override else ASSETS_DIR
 
 
 @dataclass
@@ -79,17 +91,18 @@ class UpdateState:
 
 
 class MarketMonitorManager:
-    def __init__(self, root: Path = PROJECT_ROOT, *, auto_update: bool = True) -> None:
-        self.root = root
+    def __init__(self, root: Path = PROJECT_ROOT, *, data_root: Path | None = None, auto_update: bool = True) -> None:
+        self.root = Path(root)
+        self.data_root = Path(data_root) if data_root is not None else self.root
         self.lock = threading.Lock()
         self.update_state = UpdateState()
         self.update_thread: threading.Thread | None = None
-        self.markets = market_monitor.load_market_configs(root / "config" / "markets.csv")
+        self.markets = market_monitor.load_market_configs(self.root / "config" / "markets.csv")
         if auto_update:
             self.start_update("startup")
 
     def snapshots(self) -> dict[str, object]:
-        snapshots = market_monitor.build_snapshots(self.markets, root=self.root)
+        snapshots = market_monitor.build_snapshots(self.markets, root=self.data_root)
         return {
             "generated_at": now_iso(),
             "markets": snapshots,
@@ -112,7 +125,7 @@ class MarketMonitorManager:
 
     def _update_worker(self) -> None:
         try:
-            manifest = market_monitor.update_all_markets(self.markets, root=self.root)
+            manifest = market_monitor.update_all_markets(self.markets, root=self.data_root)
             with self.lock:
                 self.update_state.status = "completed"
                 self.update_state.finished_at = now_iso()
@@ -129,9 +142,16 @@ class MarketMonitorManager:
 
 
 class MarketMonitorHttpServer(ThreadingHTTPServer):
-    def __init__(self, server_address: tuple[str, int], handler_class: type[BaseHTTPRequestHandler], manager: MarketMonitorManager):
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        handler_class: type[BaseHTTPRequestHandler],
+        manager: MarketMonitorManager,
+        assets_dir: Path,
+    ):
         super().__init__(server_address, handler_class)
         self.manager = manager
+        self.assets_dir = assets_dir
 
 
 class MarketMonitorHandler(BaseHTTPRequestHandler):
@@ -168,7 +188,7 @@ class MarketMonitorHandler(BaseHTTPRequestHandler):
         if not name or "/" in name or "\\" in name:
             self.send_error(404)
             return
-        path = ASSETS_DIR / name
+        path = self.server.assets_dir / name
         if not path.exists() or not path.is_file():
             self.send_error(404)
             return
@@ -191,11 +211,77 @@ class MarketMonitorHandler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
 
-def run_server(host: str, port: int, *, auto_update: bool, open_browser: bool) -> None:
+@dataclass
+class EmbeddedServerHandle:
+    server: MarketMonitorHttpServer
+    thread: threading.Thread
+    url: str
+    host: str
+    port: int
+
+    def stop(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+
+def create_server(
+    host: str,
+    port: int,
+    *,
+    auto_update: bool,
+    root: Path = PROJECT_ROOT,
+    data_root: Path | None = None,
+    assets_dir: Path | None = None,
+) -> tuple[MarketMonitorHttpServer, str]:
     selected_port = find_available_port(host, port)
-    manager = MarketMonitorManager(PROJECT_ROOT, auto_update=auto_update)
-    server = MarketMonitorHttpServer((host, selected_port), MarketMonitorHandler, manager)
-    url = f"http://{host}:{selected_port}/"
+    manager = MarketMonitorManager(root, data_root=data_root, auto_update=auto_update)
+    server = MarketMonitorHttpServer((host, selected_port), MarketMonitorHandler, manager, resolve_assets_dir(assets_dir))
+    actual_port = int(server.server_address[1])
+    url = f"http://{host}:{actual_port}/"
+    return server, url
+
+
+def start_embedded_server(
+    host: str = HOST,
+    port: int = DEFAULT_PORT,
+    *,
+    auto_update: bool = True,
+    root: Path = PROJECT_ROOT,
+    data_root: Path | None = None,
+    assets_dir: Path | None = None,
+) -> EmbeddedServerHandle:
+    server, url = create_server(host, port, auto_update=auto_update, root=root, data_root=data_root, assets_dir=assets_dir)
+    thread = threading.Thread(target=server.serve_forever, name="market-monitor-http", daemon=True)
+    thread.start()
+    return EmbeddedServerHandle(server=server, thread=thread, url=url, host=host, port=int(server.server_address[1]))
+
+
+def start_android_server(data_root: str, host: str = HOST, port: int = DEFAULT_PORT, auto_update: bool = True) -> str:
+    global _ANDROID_HANDLE
+    if _ANDROID_HANDLE is not None and _ANDROID_HANDLE.thread.is_alive():
+        return _ANDROID_HANDLE.url
+    market_monitor.seed_data_root(Path(data_root), PROJECT_ROOT)
+    _ANDROID_HANDLE = start_embedded_server(
+        host=host,
+        port=port,
+        auto_update=auto_update,
+        root=PROJECT_ROOT,
+        data_root=Path(data_root),
+        assets_dir=resolve_assets_dir(),
+    )
+    return _ANDROID_HANDLE.url
+
+
+def stop_android_server() -> None:
+    global _ANDROID_HANDLE
+    if _ANDROID_HANDLE is not None:
+        _ANDROID_HANDLE.stop()
+        _ANDROID_HANDLE = None
+
+
+def run_server(host: str, port: int, *, auto_update: bool, open_browser: bool) -> None:
+    server, url = create_server(host, port, auto_update=auto_update)
     print(json.dumps({"url": url, "auto_update": auto_update}, ensure_ascii=False), flush=True)
     if open_browser:
         webbrowser.open(url)
